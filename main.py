@@ -189,7 +189,7 @@ def main():
                 frame, transformer, prev_left, prev_right, ctrl["state"]
             )
             if fcw_out is not None:
-                lane_frame = render_objects(lane_frame, fcw_out)
+                render_objects(lane_frame, fcw_out, inplace=True)
 
             dt = max(time.perf_counter() - t0, 1e-6)
             latency_ms = dt * 1000.0
@@ -204,6 +204,7 @@ def main():
                 bev_binary=bev_binary,
                 bev_overlay=bev_overlay,
                 fcw_out=fcw_out,
+                inplace=True,
             )
 
             if ctrl["state"] == "LKA ACTIVE":

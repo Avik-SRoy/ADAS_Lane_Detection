@@ -70,16 +70,21 @@ def render_lane_overlay(frame, transformer, left_fit, right_fit, adas_state="LKA
     cv2.polylines(bev_overlay, pts_right, False, (0, 80, 255), 10)
 
     unwarped = transformer.unwarp(bev_overlay)
-    blended = cv2.addWeighted(frame, 1.0, unwarped, 0.38, 0.0)
+    blended = frame.copy()
+    y_start = int(height * 0.60)
+    cv2.addWeighted(
+        blended[y_start:, :], 1.0, unwarped[y_start:, :], 0.38, 0.0,
+        dst=blended[y_start:, :],
+    )
     return blended, bev_overlay
 
 
-def render_objects(frame, fcw_out):
+def render_objects(frame, fcw_out, inplace: bool = False):
     """Draw tracked road objects with class, Track ID, distance, and ego-lane status."""
     if not fcw_out or not fcw_out.get("objects"):
         return frame
 
-    out = frame.copy()
+    out = frame if inplace else frame.copy()
     lead_obj = fcw_out.get("lead_object")
     lead_id = lead_obj["track_id"] if lead_obj is not None else None
     fcw_state = fcw_out.get("state", "CLEAR")
@@ -123,18 +128,19 @@ def render_objects(frame, fcw_out):
     return out
 
 
-def render_hud(frame, control_out, confidence, fps, bev_binary=None, bev_overlay=None, fcw_out=None):
+def render_hud(frame, control_out, confidence, fps, bev_binary=None, bev_overlay=None, fcw_out=None, inplace: bool = False):
     """Render automotive-style telemetry HUD and optional mini Bird's-Eye View inset."""
-    out = frame.copy()
+    out = frame if inplace else frame.copy()
     height, width = out.shape[:2]
 
     has_fcw = fcw_out is not None
     panel_w = 345
     panel_h = 205 if has_fcw else 155
 
-    overlay = out.copy()
-    cv2.rectangle(overlay, (12, 12), (12 + panel_w, 12 + panel_h), (20, 22, 26), -1)
-    cv2.addWeighted(overlay, 0.74, out, 0.26, 0, out)
+    # ROI-only alpha blend for the HUD panel (avoids full-frame copy/addWeighted)
+    roi = out[12 : 12 + panel_h, 12 : 12 + panel_w]
+    dark_panel = np.full_like(roi, (20, 22, 26))
+    cv2.addWeighted(dark_panel, 0.74, roi, 0.26, 0, dst=roi)
     cv2.rectangle(out, (12, 12), (12 + panel_w, 12 + panel_h), (90, 95, 105), 1)
 
     state = control_out["state"]
@@ -204,12 +210,13 @@ def render_hud(frame, control_out, confidence, fps, bev_binary=None, bev_overlay
             lead_str = f"Objects: {obj_cnt} (Clear)"
         cv2.putText(out, lead_str, (162, 185), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (230, 235, 240), 1, cv2.LINE_AA)
 
-    # Picture-in-picture BEV debug inset (top-right)
+    # Picture-in-picture BEV debug inset (top-right): resize first, blend at inset scale
     if bev_binary is not None and bev_overlay is not None:
         inset_w, inset_h = 220, 155
-        bev_rgb = cv2.cvtColor(bev_binary, cv2.COLOR_GRAY2BGR)
-        bev_vis = cv2.addWeighted(bev_rgb, 0.65, bev_overlay, 0.75, 0)
-        bev_small = cv2.resize(bev_vis, (inset_w, inset_h))
+        bin_small = cv2.resize(bev_binary, (inset_w, inset_h), interpolation=cv2.INTER_NEAREST)
+        ov_small = cv2.resize(bev_overlay, (inset_w, inset_h), interpolation=cv2.INTER_LINEAR)
+        bev_rgb = cv2.cvtColor(bin_small, cv2.COLOR_GRAY2BGR)
+        bev_small = cv2.addWeighted(bev_rgb, 0.65, ov_small, 0.75, 0)
 
         x0 = width - inset_w - 12
         y0 = 12

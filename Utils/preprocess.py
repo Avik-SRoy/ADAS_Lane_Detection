@@ -2,6 +2,9 @@ import cv2
 import numpy as np
 
 
+_MORPH_KERNEL = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+
+
 def to_grayscale(frame):
     return cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
@@ -14,22 +17,25 @@ def canny_edge(frame, low_threshold=50, high_threshold=150):
     return cv2.Canny(frame, low_threshold, high_threshold)
 
 
-def extract_lane_binary(frame, cfg):
+def extract_lane_binary(frame, cfg, roi_top_ratio: float = 0.60):
     """Create a binary mask isolating white and yellow/orange lane markings.
 
-    Combines HLS white-lane thresholding, HSV yellow/orange thresholding, and
-    Sobel-X gradient magnitude on the lightness channel for illumination
-    robustness across shadows and wet roads.
+    Optimized for real-time CPU execution:
+    - Crops to the lower road ROI (skips sky/trees above roi_top_ratio).
+    - Uses a single HSV color-space conversion for both white & yellow/orange.
+    - Uses 16-bit integer Sobel-X gradient on the V channel.
     """
-    hls = cv2.cvtColor(frame, cv2.COLOR_BGR2HLS)
-    hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
+    height, width = frame.shape[:2]
+    y_start = int(height * roi_top_ratio)
+    road = frame[y_start:, :]
 
-    l_channel = hls[:, :, 1]
-    s_channel = hls[:, :, 2]
+    hsv = cv2.cvtColor(road, cv2.COLOR_BGR2HSV)
+    s_channel = hsv[:, :, 1]
+    v_channel = hsv[:, :, 2]
 
-    # 1. White lane markings (high lightness, low saturation)
+    # 1. White lane markings (high value, low saturation)
     white_mask = (
-        (l_channel >= cfg["white_hls_l_min"]) &
+        (v_channel >= cfg["white_hls_l_min"]) &
         (s_channel <= cfg["white_hls_s_max"])
     )
 
@@ -46,26 +52,26 @@ def extract_lane_binary(frame, cfg):
     ], dtype=np.uint8)
     yellow_mask = cv2.inRange(hsv, lower_yellow, upper_yellow) > 0
 
-    # 3. Directional Sobel-X gradient on blurred lightness channel
-    blurred_l = cv2.GaussianBlur(l_channel, (5, 5), 0)
-    sobelx = cv2.Sobel(blurred_l, cv2.CV_64F, 1, 0, ksize=cfg["sobel_kernel"])
+    # 3. Directional Sobel-X gradient on blurred V channel (CV_16S for speed)
+    blurred_v = cv2.GaussianBlur(v_channel, (5, 5), 0)
+    sobelx = cv2.Sobel(blurred_v, cv2.CV_16S, 1, 0, ksize=cfg["sobel_kernel"])
     abs_sobelx = np.abs(sobelx)
-    max_val = np.max(abs_sobelx)
+    max_val = int(abs_sobelx.max())
     if max_val > 0:
-        scaled_sobel = np.uint8(255 * abs_sobelx / max_val)
+        scaled_sobel = (abs_sobelx * 255 // max_val).astype(np.uint8)
     else:
-        scaled_sobel = np.zeros_like(l_channel)
+        scaled_sobel = np.zeros_like(v_channel)
 
     grad_mask = (
         (scaled_sobel >= cfg["sobel_x_min"]) &
         (scaled_sobel <= cfg["sobel_x_max"]) &
-        (l_channel >= 120)
+        (v_channel >= 120)
     )
 
-    combined = np.zeros(frame.shape[:2], dtype=np.uint8)
-    combined[white_mask | yellow_mask | grad_mask] = 255
+    road_bin = np.zeros(road.shape[:2], dtype=np.uint8)
+    road_bin[white_mask | yellow_mask | grad_mask] = 255
+    road_bin = cv2.morphologyEx(road_bin, cv2.MORPH_OPEN, _MORPH_KERNEL)
 
-    # Remove isolated speckle noise while keeping thin lane lines intact
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    combined = cv2.morphologyEx(combined, cv2.MORPH_OPEN, kernel)
+    combined = np.zeros((height, width), dtype=np.uint8)
+    combined[y_start:, :] = road_bin
     return combined

@@ -85,8 +85,8 @@
     "model_path": "Models/yolov8n.pt",
     "conf_threshold": 0.35,
     "iou_threshold": 0.45,
-    "imgsz": 640,
-    "detect_every_n_frames": 1,
+    "imgsz": 416,
+    "detect_every_n_frames": 2,
     "target_classes": [0, 1, 2, 3, 5, 7],
     "tracker_iou_threshold": 0.25,
     "tracker_max_age": 10
